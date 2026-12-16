@@ -1,5 +1,5 @@
 const $ = (selector, root = document) => root.querySelector(selector);
-const state = { boot: null, route: 0, poll: null, taskOffset: 0, taskQuery: "", catalogOffset: 0, catalogQuery: "", catalogRegion: "CN", emailCatalogQuery: "", emailCatalogRegion: "", catalogTab: "username", draft: null, resultViews: new Map() };
+const state = { boot: null, route: 0, poll: null, taskOffset: 0, taskQuery: "", catalogOffset: 0, catalogQuery: "", catalogRegion: "CN", emailCatalogQuery: "", emailCatalogRegion: "", emailCatalogTier: "", catalogTab: "username", draft: null, resultViews: new Map() };
 const labels = {
   queued: "排队中", running: "研究中", completed: "已完成", partial: "部分完成", failed: "执行失败", interrupted: "已中断", cancelled: "已取消",
   detected: "发现记录", not_detected: "未发现记录", metadata: "资料信息", unknown: "无法判定", blocked: "查询受限", rate_limited: "请求限流", unsupported: "暂不支持", connection_failed: "连接失败", user_confirmed: "用户确认", mixed: "样本结果不同",
@@ -180,14 +180,43 @@ function phoneDetails(item) {
     ["分配号段", typeof data.valid_range === "boolean" ? (data.valid_range ? "符合号段规则" : "未通过号段校验") : null],
   ].filter(([, value]) => value !== undefined && value !== null && value !== "");
   const suggestions = data.search_suggestions || [];
+  const socialSuggestions = data.social_search_suggestions || [];
+  const hits = data.search_hits || [];
+  const external = data.external_lookups || [];
   return el("div", { class: "phone-details" }, [
     info(fields),
     el("p", { class: "hint phone-limits" }, data.mobile_number_portability === true ? "该地区支持携号转网，号段资料可能与当前运营商不同。号码规则不确认当前启用或可接通状态。" : "地区与运营商来自号段资料。号码规则不确认当前启用或可接通状态。"),
+    external.length > 0 && el("details", { class: "phone-searches", open: true }, [
+      el("summary", {}, `外部号码资料 · ${external.length} 项`),
+      el("ul", { class: "record-list" }, external.map(entry => el("li", {}, [
+        el("strong", {}, entry.provider), ` · ${entry.status}`,
+        entry.carrier && ` · 运营商：${entry.carrier}`,
+        entry.location && ` · 地区：${entry.location}`,
+        entry.reason && ` · ${entry.reason}`,
+        entry.error && ` · ${entry.error}`,
+      ]))),
+    ]),
+    hits.length > 0 && el("details", { class: "phone-searches", open: true }, [
+      el("summary", {}, `公开搜索命中 · ${hits.length} 条`),
+      el("ul", { class: "search-suggestion-list" }, hits.map(hit => el("li", {}, [
+        safeLink(hit.url, `${hit.engine} #${hit.rank} · ${hit.title || hit.url}`),
+        hit.snippet && el("p", { class: "hint" }, hit.snippet),
+      ]))),
+    ]),
+    socialSuggestions.length > 0 && el("details", { class: "phone-searches", open: true }, [
+      el("summary", {}, `${data.region === "CN" ? "国内社交平台定向搜索" : "社交平台定向搜索"} · ${socialSuggestions.length} 项`),
+      el("p", { class: "hint" }, "通过搜索引擎检索平台公开网页索引，不代表已接通平台内部手机号接口。"),
+      el("ul", { class: "search-suggestion-list" }, socialSuggestions.map(suggestion => el("li", {}, [
+        safeLink(suggestion.url, `${suggestion.platform} · ${suggestion.engine}`),
+        el("code", {}, suggestion.query),
+      ]))),
+    ]),
     suggestions.length > 0 && el("details", { class: "phone-searches" }, [
-      el("summary", {}, `待执行搜索建议 · ${suggestions.length} 项`),
+      el("summary", {}, `通用号码搜索建议 · ${suggestions.length} 项`),
       el("ul", { class: "search-suggestion-list" }, suggestions.map(suggestion => el("li", {}, [
         safeLink(suggestion.url, `${suggestion.engine || new URL(suggestion.url).hostname} · ${formats[suggestion.number_format] || "号码精确搜索"}`),
         el("code", {}, suggestion.query),
+        suggestion.state === "executed" && el("span", { class: "tag" }, "已自动执行"),
       ]))),
     ]),
   ]);
@@ -233,9 +262,47 @@ function emailCheckEvidence(run, item, responses) {
   return details;
 }
 
+function emailProfileSummary(item) {
+  const data = item.attributes || {};
+  const fields = [
+    ["用户名", data.username],
+    ["显示名称", data.display_name],
+    ["简介", data.bio],
+    ["关联公开账号", data.linked_accounts?.length ? `${data.linked_accounts.length} 个` : null],
+  ].filter(([, value]) => value !== undefined && value !== null && value !== "");
+  const links = [
+    data.profile_url && safeLink(data.profile_url, "查看用户主页", { class: "button small" }),
+    data.avatar_url && safeLink(data.avatar_url, "查看公开头像", { class: "button small" }),
+  ].filter(Boolean);
+  if (!fields.length && !links.length) return null;
+  return el("div", { class: "phone-details" }, [
+    fields.length > 0 && info(fields),
+    links.length > 0 && el("div", { class: "toolbar" }, links),
+  ]);
+}
+
+function profileHighlights(item) {
+  const data = item.attributes || {};
+  const pf = data.profile_fields || {};
+  const extracted = data.extracted || {};
+  const fields = [
+    ["平台", pf.platform],
+    ["平台标识", pf.platform_id],
+    ["展示名称", pf.display_name || extracted.fullname || extracted.name],
+    ["简介", pf.bio || data.description],
+    ["页面外链", data.links?.length ? `${data.links.length} 条` : null],
+    ["号码提及", data.phone_mentions?.length ? `${data.phone_mentions.length} 处` : null],
+    ["采集方式", data.render_mode === "browser" ? (data.ocr ? "浏览器渲染 + 截图 OCR" : "浏览器渲染 + 截图") : null],
+  ].filter(([, value]) => value !== undefined && value !== null && value !== "");
+  return fields.length ? el("div", { class: "phone-details" }, info(fields)) : null;
+}
+
+const pageKindLabels = { login_wall: "登录墙", verification: "安全验证页", js_shell: "脚本空壳页", soft_404: "页面不存在" };
+
 function evidenceCard(run, item, artifacts) {
   const email = item.kind === "email";
-  const responses = item.artifact_ids.map(id => artifacts.find(record => record.artifact_id === id));
+  const responses = item.artifact_ids.map(id => artifacts.find(record => record.artifact_id === id)).filter(Boolean);
+  const pageKind = item.attributes?.page_kind;
   const detail = el("details", {}, [el("summary", {}, email ? "检查详情" : "检测规则、关联与原始资料"), el("div", {}, [
     item.detections.length > 0 && el("ul", { class: "record-list" }, item.detections.map(detection => el("li", {}, [status(detection.state), ` ${detection.reason}`, el("div", { class: "mono muted" }, detection.rule_id), detection.signals.length > 0 && el("div", {}, detection.signals.join(" · "))]))),
     item.relations.length > 0 && el("ul", { class: "record-list" }, item.relations.map(relation => el("li", {}, [el("strong", {}, labels[relation.kind]), el("div", {}, `${relation.source} → ${relation.target}`)]))),
@@ -247,10 +314,12 @@ function evidenceCard(run, item, artifacts) {
     }),
   ])]);
   return el("article", { class: "panel evidence-card", id: `evidence-${item.evidence_id}` }, [
-    el("div", { class: "evidence-heading" }, [el("small", { class: "muted" }, labels[item.kind]), status(item.state), item.attributes.conflict && el("span", { class: "status blocked" }, "规则结论冲突")]),
+    el("div", { class: "evidence-heading" }, [el("small", { class: "muted" }, labels[item.kind]), status(item.state), item.attributes.conflict && el("span", { class: "status blocked" }, "规则结论冲突"), pageKindLabels[pageKind] && el("span", { class: "tag" }, pageKindLabels[pageKind])]),
     el("h3", {}, item.attributes.site || item.attributes.site_id || item.subject),
     el("p", { class: "evidence-summary" }, item.summary),
     item.kind === "phone" && phoneDetails(item),
+    item.kind === "profile" && profileHighlights(item),
+    email && emailProfileSummary(item),
     email ? emailCheckEvidence(run, item, responses) : item.source_url && safeLink(item.source_url, item.source_url, { class: "source-link" }),
     el("div", { class: "evidence-meta" }, [el("span", {}, date(item.observed_at)),
       ...[...new Set(item.relations.map(relation => relation.kind))].map(kind => el("span", { class: "relation-label" }, labels[kind])),
@@ -330,12 +399,12 @@ async function showConfirmation(detail, panel, epoch) {
 function budgetExtension(detail, refresh) {
   const seconds = el("input", { type: "number", min: 0, step: 1, max: Math.floor(86400 - detail.request.budget.run_timeout) });
   const requests = el("input", { type: "number", min: 0, step: 1, max: 1000000 - detail.request.budget.max_requests });
-  const hasPage = detail.request.identifiers.some(item => item.kind === "profile");
+  const hasNetwork = !detail.request.identifiers.length || detail.request.identifiers.some(item => item.kind !== "phone");
   const apply = el("button", { type: "submit", class: "button primary" }, "继续原任务");
   const error = el("p", { class: "inline-error", role: "alert", hidden: true });
   const form = el("form", { class: "budget-extension" }, [
     el("label", { class: "field" }, ["追加运行时间（秒）", seconds]),
-    hasPage && el("label", { class: "field" }, ["追加网络请求次数", requests]), apply, error,
+    hasNetwork && el("label", { class: "field" }, ["追加网络请求次数", requests]), apply, error,
   ]);
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -343,7 +412,7 @@ function budgetExtension(detail, refresh) {
     error.hidden = true;
     try {
       await api(`/research/${detail.id}/budget`, { method: "POST", body: JSON.stringify({
-        additional_seconds: Number(seconds.value), additional_requests: hasPage ? Number(requests.value) : 0,
+        additional_seconds: Number(seconds.value), additional_requests: hasNetwork ? Number(requests.value) : 0,
       }) });
       await refresh();
     } catch (failure) { error.textContent = failure.message; error.hidden = false; }
@@ -434,25 +503,39 @@ async function showCatalog(epoch) {
       class: state.catalogTab === key ? "active" : "", onclick: action(async () => { state.catalogTab = key; await render(); }),
     }, text)));
     if (state.catalogTab === "email") {
-      const providers = [...state.boot.capabilities.email.providers].sort((a, b) => Number(b.region === "CN") - Number(a.region === "CN"));
+      const tierOrder = { high: 0, medium: 1, low: 2 };
+      const providers = [...state.boot.capabilities.email.providers].sort((a, b) =>
+        (tierOrder[a.signal_tier] ?? 9) - (tierOrder[b.signal_tier] ?? 9)
+        || Number(b.region === "CN") - Number(a.region === "CN"));
       const input = el("input", { type: "search", class: "search", placeholder: "站点名称或域名", "aria-label": "搜索邮箱站点", value: state.emailCatalogQuery });
       const region = el("select", { "aria-label": "邮箱站点地区" }, [el("option", { value: "" }, "全部站点"), el("option", { value: "CN" }, "国内及中文站点")]);
       region.value = state.emailCatalogRegion;
+      const tier = el("select", { "aria-label": "邮箱判定分级" }, [
+        el("option", { value: "" }, "全部可用级别"),
+        el("option", { value: "high" }, "高价值（可判定/含资料）"),
+        el("option", { value: "medium" }, "常规（受限/待重试）"),
+        el("option", { value: "low" }, "扩展社区（常隐藏占用）"),
+      ]);
+      tier.value = state.emailCatalogTier;
       const count = el("p", { class: "catalog-result-count", role: "status" }), rows = el("div", { class: "provider-grid" });
-      content.replaceChildren(el("div", { class: "catalog-controls" }, [input, region]), count,
-        el("p", { class: "hint" }, "实测记录来自自有样本，准确率待核实。"), rows);
+      content.replaceChildren(el("div", { class: "catalog-controls" }, [input, region, tier]), count,
+        el("p", { class: "hint" }, "默认优先执行高价值国内与国际主站及大众社交社区，常隐藏占用的技术论坛自动排在最后。注：抖音、小红书、快手、微信等国内移动社交应用采用实名手机号注册，不提供公开邮箱查号接口。"), rows);
       const filter = () => {
         const terms = state.emailCatalogQuery.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-        const visible = providers.filter(provider => (!state.emailCatalogRegion || provider.region === state.emailCatalogRegion) && terms.every(term => `${provider.name} ${provider.site} ${provider.source}`.toLocaleLowerCase().includes(term)));
+        const visible = providers.filter(provider =>
+          (!state.emailCatalogRegion || provider.region === state.emailCatalogRegion)
+          && (!state.emailCatalogTier || provider.signal_tier === state.emailCatalogTier)
+          && terms.every(term => `${provider.name} ${provider.site} ${provider.source} ${provider.tier_label || ""}`.toLocaleLowerCase().includes(term)));
         count.textContent = visible.length === providers.length ? `共 ${providers.length} 个邮箱站点` : `${providers.length} 个邮箱站点中有 ${visible.length} 个符合条件`;
         rows.replaceChildren(...(visible.length ? visible.map(provider => el("article", { class: "panel provider-card", "data-site": provider.site }, [
           el("div", { class: "provider-heading" }, [el("h3", {}, [provider.name, provider.region === "CN" && el("span", { class: "tag" }, "中国")]), status(provider.last_check.state)]),
-          el("div", { class: "provider-body" }, [el("span", { class: "tag" }, labels[provider.interaction]), el("p", {}, provider.meaning), safeLink(provider.source, "官方来源")]),
+          el("div", { class: "provider-body" }, [el("span", { class: "tag" }, labels[provider.interaction]), provider.tier_label && el("span", { class: "tag" }, provider.tier_label), el("p", {}, provider.meaning), safeLink(provider.source, "官方来源")]),
           el("div", { class: "provider-check" }, [el("span", {}, provider.last_check.observation), el("small", {}, `${provider.last_check.checked_on} · ${provider.last_check.samples} 个自有样本`)]),
         ])) : [empty("未找到对应站点", "可以修改站点名称或切换全部站点浏览。") ]));
       };
       input.addEventListener("input", () => { state.emailCatalogQuery = input.value; filter(); });
       region.addEventListener("change", () => { state.emailCatalogRegion = region.value; filter(); });
+      tier.addEventListener("change", () => { state.emailCatalogTier = tier.value; filter(); });
       filter();
       return;
     }
@@ -488,7 +571,7 @@ async function showCatalog(epoch) {
 async function showCompare(epoch) {
   const runs = [];
   let offset = 0, total;
-  do { const page = await api(`/research?limit=100&offset=${offset}`); runs.push(...page.items); total = page.total; offset += 100; } while (offset < total);
+  do { const page = await api(`/research?limit=100&offset=${offset}&brief=true`); runs.push(...page.items); total = page.total; offset += 100; } while (offset < total);
   if (epoch !== state.route) return;
   const main = $("#main"), results = el("div");
   if (runs.length < 2) {
@@ -546,9 +629,19 @@ function showSettings() {
       check.textContent = "检查模型连接";
     }
   });
+  const opt = boot.optional_capabilities || {};
+  const search = opt.search || {}, phoneExt = opt.phone_external || {}, browser = opt.browser || {};
   $("#main").replaceChildren(heading("运行设置"), el("div", { class: "settings-grid" }, [
     el("section", { class: "panel" }, [el("h2", {}, "模型连接"), info([["状态", result], ["模型", boot.model || "尚未填写"], ["服务地址", boot.base_url || "尚未填写"], ["密钥变量", boot.api_key_env]]), el("p", { class: "hint section-gap" }, "修改环境变量或配置文件后，重新启动工作台。"), boot.model_configured && check]),
     el("section", { class: "panel" }, [el("h2", {}, "工作空间"), info([["应用版本", boot.version], ["研究资料", el("span", { class: "mono" }, boot.data_dir)]]), el("p", { class: "hint section-gap" }, "关闭网页后任务继续运行。服务重启后可恢复中断的任务。")]),
+    el("section", { class: "panel" }, [el("h2", {}, "扩展采集能力"), info([
+      ["百度公开搜索（SERPAPI_API_KEY）", search.serpapi_baidu ? "已配置" : "未配置"],
+      ["Brave 公开搜索（BRAVE_SEARCH_API_KEY）", search.brave_search ? "已配置" : "未配置"],
+      ["Numverify 号码资料（NUMVERIFY_API_KEY）", phoneExt.numverify ? "已配置" : "未配置"],
+      ["OVH 欧洲号段（KUDO_PHONE_OVH）", phoneExt.ovh ? "已启用" : "未启用"],
+      ["浏览器渲染回退（KUDO_BROWSER_FALLBACK）", browser.fallback_enabled ? (browser.ready ? "已启用且就绪" : "已启用但缺少浏览器依赖") : (browser.ready ? "本机就绪（未开启）" : "未安装 Playwright")],
+      ["截图文字识别（KUDO_BROWSER_OCR）", browser.ocr_enabled ? (browser.ocr_ready ? "已启用且就绪" : "已启用但未找到 tesseract") : (browser.ocr_ready ? "本机就绪（未开启）" : "未安装 tesseract")],
+    ]), el("p", { class: "hint section-gap" }, "可选扩展能力全部在 .env 或环境变量中配置，未配置时保持本机安全降级。")]),
   ]));
 }
 

@@ -4,12 +4,33 @@ import ipaddress
 import socket
 from collections import defaultdict
 from http.cookiejar import CookieJar, DefaultCookiePolicy
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx
 
 from kudo_agent.evidence.store import Store
 from kudo_agent.research_core.models import Artifact, Budget, RequestSpec, digest, timestamp
+
+SENSITIVE_QUERY_KEYS = frozenset({"api_key", "apikey", "access_key", "key", "token", "secret"})
+
+
+def redact_url(url: str) -> str:
+    """脱敏 URL 查询参数中的 API 密钥，防止写入原始资料、错误日志或报告。"""
+    parts = urlsplit(url)
+    if not parts.query:
+        return url
+    pairs = parse_qsl(parts.query, keep_blank_values=True)
+    changed = False
+    cleaned = []
+    for k, v in pairs:
+        if k.lower() in SENSITIVE_QUERY_KEYS and v:
+            cleaned.append((k, "[redacted]"))
+            changed = True
+        else:
+            cleaned.append((k, v))
+    if not changed:
+        return url
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(cleaned), parts.fragment))
 
 
 class QueryConnectionError(RuntimeError):
@@ -22,11 +43,21 @@ class QueryConnectionError(RuntimeError):
             if detail not in details:
                 details.append(detail)
             current = current.__cause__ or current.__context__
-        super().__init__(f"{method} {url}；" + "；".join(details))
+        super().__init__(f"{method} {redact_url(url)}；" + "；".join(details))
 
 
 class QueryTargetBlocked(ValueError):
     pass
+
+
+DEFAULT_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
 
 
 class HttpCookiePolicy(DefaultCookiePolicy):
@@ -79,7 +110,7 @@ class HttpExecutor:
             raise QueryConnectionError(spec.method, url, error) from error
         except (httpx.RemoteProtocolError, httpx.DecodingError) as error:
             raise QueryTargetBlocked(
-                f"站点返回无法处理的 HTTP 响应：{error.request.url}；{type(error).__name__}: {error}"
+                f"站点返回无法处理的 HTTP 响应：{redact_url(str(error.request.url))}；{type(error).__name__}: {error}"
             ) from error
 
     async def _fetch(self, spec: RequestSpec) -> Artifact:
@@ -95,7 +126,7 @@ class HttpExecutor:
                 self.clients[spec.identity_scope] = httpx.AsyncClient(
                     timeout=self.budget.request_timeout, follow_redirects=False,
                     cookies=CookieJar(policy=policy),
-                    headers={"User-Agent": "KudoAgent/0.1 (+public-footprint-research)"},
+                    headers=DEFAULT_HEADERS,
                 )
             client = self.clients[spec.identity_scope]
             url = httpx.URL(spec.url).copy_merge_params(spec.params) if spec.params else spec.url
@@ -135,19 +166,25 @@ class HttpExecutor:
                                 (self.run_id, hop_key),
                             )
                     if spec.follow_redirects and response.is_redirect and response.headers.get("location"):
-                        history.append({"url": str(request.url), "status": response.status_code,
-                                        "location": response.headers["location"]})
+                        history.append({"url": redact_url(str(request.url)), "status": response.status_code,
+                                        "location": redact_url(response.headers["location"])})
                         destination = urljoin(str(request.url), response.headers["location"])
                         method = "GET" if response.status_code == 303 else request.method
                         if request.method == "POST" and response.status_code in {301, 302}:
                             method = "GET"
                         if method == "POST":
-                            raise QueryTargetBlocked(f"账户 POST 请求遇到保持请求体的跳转，已终止：{spec.url}")
-                        request = client.build_request(method, destination)
+                            raise QueryTargetBlocked(f"账户 POST 请求遇到保持请求体的跳转，已终止：{redact_url(spec.url)}")
+                        next_headers = {}
+                        if urlsplit(destination).hostname == request.url.host:
+                            next_headers = {
+                                k: v for k, v in spec.headers.items()
+                                if k.lower() in {"accept", "accept-language", "referer"}
+                            }
+                        request = client.build_request(method, destination, headers=next_headers)
                         continue
                     artifact = Artifact(
-                        artifact_id=key, request_key=key, method=spec.method, url=spec.url,
-                        final_url=str(response.url), status_code=response.status_code,
+                        artifact_id=key, request_key=key, method=spec.method, url=redact_url(spec.url),
+                        final_url=redact_url(str(response.url)), status_code=response.status_code,
                         headers={k: v for k, v in response.headers.items()
                                  if k.lower() in {"content-type", "location", "retry-after", "etag", "last-modified"}},
                         observed_at=timestamp(), sha256=hashlib.sha256(body).hexdigest(),

@@ -5,8 +5,8 @@ from typing import Any
 
 from kudo_agent.research_core.models import Detection
 
-# 选自 Maigret 21577cf7，MIT；版权声明见 licenses/maigret.txt。
-COMMIT = "21577cf7730ddaad0f17d7797e6dbf4642411b50"
+# 选自 Maigret d75615d7，MIT；版权声明见 licenses/maigret.txt。
+COMMIT = "d75615d72e2d4e10187ff5a93df7dae536132fbb"
 
 
 @dataclass
@@ -21,7 +21,9 @@ class MaigretSite:
         self.data = copy.deepcopy(information)
         for key, value in (engine.data.get("site", {}) if engine else {}).items():
             if isinstance(value, dict):
-                self.data.setdefault(key, {}).update(copy.deepcopy(value))
+                merged = copy.deepcopy(value)
+                merged.update(self.data.get(key, {}))
+                self.data[key] = merged
             elif isinstance(value, list):
                 self.data[key] = self.data.get(key, []) + copy.deepcopy(value)
             else:
@@ -105,14 +107,26 @@ def process_site_result(rule_id: str, rule: dict, username: str, text: str, stat
     absent = any(flag in text for flag in absence_flags)
     method = rule.get("checkType", "status_code")
     signals = [flag for flag in presence_flags + absence_flags if flag in text]
-    if present and absent and presence_flags:
-        return Detection(rule_id=rule_id, state="unknown", reason="正反证据同时出现", signals=signals)
     if method == "message":
-        found = present and not absent
+        if status in {404, 410}:
+            # HTTP 404/410 明确表示页面不存在，即使正文包含 <html> 等宽泛正向标记也不应误报。
+            found = False
+        elif present and absent and presence_flags:
+            return Detection(rule_id=rule_id, state="unknown", reason="正反证据同时出现", signals=signals)
+        else:
+            found = present and not absent
     elif method == "status_code":
-        found = 200 <= status < 300
+        if not 200 <= status < 300:
+            found = False
+        elif absent and not (presence_flags and present):
+            # 引擎或规则的明确缺省标记命中时，避免把 200 软 404 误判为已发现。
+            found = False
+        else:
+            found = True
     elif method == "response_url":
-        found = 200 <= status < 300 and present
+        if present and absent and presence_flags:
+            return Detection(rule_id=rule_id, state="unknown", reason="正反证据同时出现", signals=signals)
+        found = 200 <= status < 300 and present and not absent
     else:
         raise ValueError(f"未知 Maigret 检测方法：{method}")
     return Detection(

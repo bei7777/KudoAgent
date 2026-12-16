@@ -3,7 +3,7 @@
   "sources": [
     {
       "repository": "https://github.com/soxoj/maigret",
-      "commit": "21577cf7730ddaad0f17d7797e6dbf4642411b50",
+      "commit": "d75615d72e2d4e10187ff5a93df7dae536132fbb",
       "license": "MIT",
       "files": ["maigret/sites.py", "maigret/utils.py", "maigret/checking.py", "maigret/error_detection.py", "maigret/errors.py", "maigret/resources/data.json"],
       "adaptations": "选取站点与引擎合并、URL 模板识别、用户名检查、错误识别和页面检测逻辑；网络请求独立管理；增加冲突状态；数据文件保留固定提交原文。"

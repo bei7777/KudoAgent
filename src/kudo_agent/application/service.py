@@ -17,6 +17,7 @@ from kudo_agent.evidence.store import Store
 from kudo_agent.research_agent.planner import Planner
 from kudo_agent.research_agent.reporting import generate_report
 from kudo_agent.research_agent.workflow import Workflow
+from kudo_agent.research_core.browser import BrowserFetcher, browser_status
 from kudo_agent.research_core.catalog import Catalog
 from kudo_agent.research_core.collectors import Collectors
 from kudo_agent.research_core.domestic import DOMESTIC_PLATFORMS
@@ -109,12 +110,32 @@ class Application:
             "sites": [site.public() for site in sites[offset:offset + limit]],
             "email": {"sites": [provider["site"] for provider in providers], "providers": providers,
                       "validation": "需要使用自有邮箱核对当前接口结果"},
-            "phone": "单独提交号码时，在本机生成号段资料、搜索建议和报告", "ip": "ipwho.is HTTPS 资料查询",
+            "phone": "单独提交号码时，在本机生成号段资料、搜索建议和报告；配置搜索或外部号码密钥后自动查询并核验来源页",
+            "ip": "ipwho.is HTTPS 资料查询",
+            "optional_capabilities": self.optional_capabilities(),
             "model": {"protocol": "OpenAI compatible Chat Completions tools",
                       "required_settings": ["KUDO_BASE_URL", "KUDO_MODEL", self.settings.api_key_env]},
             "behavior": {"start": "立即返回 run_id，在当前服务进程内执行",
                          "resume": "复用已完成资料；未确认完成的账户请求需要明确允许重新执行",
                          "scope": "国内站点优先，默认查询全部已适配用户名规则和全部邮箱查询站点；按输入类型执行"},
+        }
+
+    def optional_capabilities(self) -> dict:
+        browser = browser_status(self.settings.browser_executable)
+        return {
+            "search": {
+                "serpapi_baidu": bool(self.settings.serpapi_api_key.get_secret_value()),
+                "brave_search": bool(self.settings.brave_api_key.get_secret_value()),
+            },
+            "phone_external": {
+                "numverify": bool(self.settings.numverify_api_key.get_secret_value()),
+                "ovh": self.settings.phone_ovh_enabled,
+            },
+            "browser": {
+                **browser,
+                "fallback_enabled": self.settings.browser_fallback,
+                "ocr_enabled": self.settings.browser_ocr,
+            },
         }
 
     def start_research(self, request: ResearchRequest) -> dict:
@@ -251,8 +272,9 @@ class Application:
             message = f"{type(error).__name__}: {error}"
             if getattr(error, "__notes__", None):
                 message += "；" + "；".join(error.__notes__)
-        secret = self.settings.api_key.get_secret_value()
-        return message.replace(secret, "[redacted]") if secret else message
+        for secret in self.settings.redacted_secrets():
+            message = message.replace(secret, "[redacted]")
+        return message
 
     async def _run(self, run_id: str, resume: bool, requires_model: bool):
         tracing = nullcontext() if requires_model else tracing_context(enabled=False, parent=False)
@@ -268,7 +290,14 @@ class Application:
             started = time.monotonic()
             planner = Planner(self.settings, self.store, run_id) if requires_model else None
             http = HttpExecutor(self.store, run_id, request.budget)
-            collectors = Collectors(self.catalog, self.store, run_id, http)
+            browser = (
+                BrowserFetcher(self.store, run_id, request.budget,
+                               executable=self.settings.browser_executable,
+                               enable_ocr=self.settings.browser_ocr)
+                if self.settings.browser_fallback else None
+            )
+            collectors = Collectors(self.catalog, self.store, run_id, http,
+                                    settings=self.settings, browser=browser)
             workflow = Workflow(self.store, self.catalog, planner, collectors)
             owner = asyncio.current_task()
 
@@ -296,7 +325,7 @@ class Application:
                                 ).fetchone()
                                 thread = f"{run_id}-budget-{extension['revision']}" if extension else run_id
                                 config = {"configurable": {"thread_id": thread},
-                                          "recursion_limit": (initial_batches + request.budget.max_rounds) * 3 + 10}
+                                          "recursion_limit": (initial_batches + request.budget.max_rounds * 2) * 3 + 20}
                                 snapshot = await graph.aget_state(config) if resume else None
                                 if resume and snapshot and snapshot.values:
                                     result = snapshot.values
@@ -334,6 +363,8 @@ class Application:
                 raise
             finally:
                 await http.close()
+                if browser is not None:
+                    await browser.close()
                 if planner is not None:
                     await planner.close()
                 self.store.update(run_id, elapsed=elapsed + time.monotonic() - started)
@@ -413,17 +444,10 @@ class Application:
                 or run["stop_reason"] not in {BudgetStop.TIME, BudgetStop.REQUESTS, "网络请求预算已耗尽"}):
             return False
         request = ResearchRequest.model_validate(run["request"])
-        kinds = {identifier.kind for identifier in request.identifiers}
-        if not kinds or kinds - {"phone", "profile"} or ("profile" in kinds and request.budget.max_depth):
-            return False
         if (run["elapsed"] >= 86400 or (run["stop_reason"] == BudgetStop.TIME and request.budget.run_timeout >= 86400)
                 or (run["request_count"] >= request.budget.max_requests and request.budget.max_requests >= 1_000_000)):
             return False
-        inputs = {(identifier.kind, identifier.value) for identifier in request.identifiers}
-        return (not self._extracted_identifiers(run["id"]) and all(
-            row["payload"]["depth"] == 0 and (row["payload"]["capability"], row["payload"]["value"]) in inputs
-            for row in self.store.actions(run["id"])
-        ))
+        return not self.store.uncertain_requests(run["id"])
 
     def retry_report(self, run_id: str) -> dict:
         self.get_status(run_id, include_usage=False)
@@ -481,7 +505,7 @@ class Application:
         try:
             run = self.store.run(run_id, include_report=False)
             if not self._can_extend(run) or self.store.report_progress(run_id)["status"] == "generating":
-                raise ValueError("仅支持为预算耗尽的本机号码或关闭关联扩展的指定主页任务追加预算")
+                raise ValueError("当前任务无法追加预算，仅支持因运行时间或网络请求预算耗尽而部分完成的任务")
             request = ResearchRequest.model_validate(run["request"])
             if run["stop_reason"] == BudgetStop.TIME and not increase.additional_seconds:
                 raise ValueError("请追加已耗尽的运行时间")

@@ -185,11 +185,42 @@ class Store:
                 for row in self.db.execute(query + " ORDER BY rowid", params)]
 
     def add_actions(self, run_id: str, actions: list[Action]):
+        if not actions:
+            return
+        # 同批次内先合并相同动作，保留全部发现来源与最小深度。
+        merged: dict[str, Action] = {}
+        for action in actions:
+            key = action.key
+            if key not in merged:
+                merged[key] = action.model_copy(update={
+                    "parent_evidence": list(dict.fromkeys(action.parent_evidence)),
+                })
+            else:
+                current = merged[key]
+                merged[key] = current.model_copy(update={
+                    "depth": min(current.depth, action.depth),
+                    "parent_evidence": list(dict.fromkeys(current.parent_evidence + action.parent_evidence)),
+                })
         with self.db:
-            self.db.executemany(
-                "INSERT OR IGNORE INTO actions (run_id, id, payload) VALUES (?, ?, ?)",
-                [(run_id, action.key, action.model_dump_json()) for action in actions],
-            )
+            existing_rows = {
+                row[0]: row[1]
+                for row in self.db.execute("SELECT id, payload FROM actions WHERE run_id=?", (run_id,))
+            }
+            inserts, updates = [], []
+            for key, action in merged.items():
+                if key not in existing_rows:
+                    inserts.append((run_id, key, action.model_dump_json()))
+                elif action.parent_evidence or action.depth == 0:
+                    saved = Action.model_validate_json(existing_rows[key])
+                    combined = list(dict.fromkeys(saved.parent_evidence + action.parent_evidence))
+                    new_depth = min(saved.depth, action.depth)
+                    if combined != saved.parent_evidence or new_depth != saved.depth:
+                        updated = saved.model_copy(update={"depth": new_depth, "parent_evidence": combined})
+                        updates.append((updated.model_dump_json(), run_id, key))
+            if inserts:
+                self.db.executemany("INSERT INTO actions (run_id, id, payload) VALUES (?, ?, ?)", inserts)
+            if updates:
+                self.db.executemany("UPDATE actions SET payload=? WHERE run_id=? AND id=?", updates)
 
     def action_counts(self, run_id: str) -> dict[str, int]:
         return dict(self.db.execute(
@@ -197,7 +228,7 @@ class Store:
         ))
 
     def failed_queries(self, run_id: str, limit: int | None = None) -> list[dict]:
-        query = "SELECT * FROM actions WHERE run_id=? AND status IN ('unreachable','blocked') ORDER BY rowid"
+        query = "SELECT * FROM actions WHERE run_id=? AND status IN ('unreachable','blocked','failed') ORDER BY rowid"
         rows = (self.db.execute(query, (run_id,)) if limit is None else
                 reversed(self.db.execute(query + " DESC LIMIT ?", (run_id, limit)).fetchall()))
         return [{**dict(row), "payload": json.loads(row["payload"])} for row in rows]
@@ -209,7 +240,7 @@ class Store:
         ))
         planned = sum(counts.values())
         checked = counts.get("completed", 0)
-        failed = counts.get("unreachable", 0)
+        failed = counts.get("unreachable", 0) + counts.get("failed", 0)
         blocked = counts.get("blocked", 0)
         remaining = planned - checked - failed - blocked
         return {"planned": planned, "checked": checked, "failed": failed, "blocked": blocked, "remaining": remaining,

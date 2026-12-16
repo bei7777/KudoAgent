@@ -17,14 +17,14 @@ def test_web_assets_and_real_capabilities(tmp_path):
         assert data["model_configured"] is False
         assert "api_key" not in data
         providers = data["capabilities"]["email"]["providers"]
-        assert len(providers) == len(EMAIL_SITES) == 100
-        assert sum(provider["region"] == "CN" for provider in providers) == 40
+        assert len(providers) == len(EMAIL_SITES) == 102
+        assert sum(provider["region"] == "CN" for provider in providers) == 42
         assert {provider["site"] for provider in providers} == set(EMAIL_SITES)
         assert {"Gitee", "腾讯云", "博客园", "京东"} <= {
             provider["name"] for provider in providers if provider["region"] == "CN"
         }
         platforms = {platform["name"]: platform for platform in data["domestic_platforms"]}
-        assert len(platforms) == 10
+        assert len(platforms) == 16
         assert platforms["抖音"]["username_state"] == "profile_only"
         assert platforms["小红书"]["username_state"] == "profile_only"
         assert platforms["微博"]["username_state"] == "restricted"
@@ -38,8 +38,8 @@ def test_web_full_catalog_chinese_search_and_paging(tmp_path):
     with TestClient(create_web_app(Settings(data_dir=tmp_path)), base_url="http://127.0.0.1") as client:
         first = client.get("/api/capabilities?limit=30").json()
         second = client.get("/api/capabilities?offset=30&limit=30").json()
-        assert first["total_sites"] == second["total_sites"] == 9011
-        assert first["supported_sites"] == 8303
+        assert first["total_sites"] == second["total_sites"] == 9401
+        assert first["supported_sites"] == 8645
         assert len(first["sites"]) == len(second["sites"]) == 30
         assert all(site["region"] == "CN" for site in first["sites"] + second["sites"])
         assert [site["name"] for site in first["sites"][:8]] == [

@@ -11,6 +11,17 @@ UNCERTAIN = ("json_extract(payload,'$.state') IN ('unknown','blocked','rate_limi
 VIEWS = {"all": "1", "pages": PAGE, "email": EMAIL, "metadata": METADATA, "uncertain": UNCERTAIN}
 SOURCE = "json_extract(payload,'$.source_url')"
 PRIORITY = f"CASE WHEN {PAGE} THEN 0 WHEN {EMAIL} THEN 1 WHEN {METADATA} THEN 2 WHEN {UNCERTAIN} THEN 3 ELSE 4 END"
+# 邮箱结果默认把已命中（含公开资料优先）排在未命中与未知之前，减少翻页噪音。
+STATE_PRIORITY = (
+    "CASE "
+    "WHEN json_extract(payload,'$.kind')='email' AND json_extract(payload,'$.state')='detected' "
+    "AND json_extract(payload,'$.attributes.profile_url') IS NOT NULL THEN 0 "
+    "WHEN json_extract(payload,'$.kind')='email' AND json_extract(payload,'$.state')='detected' THEN 1 "
+    "WHEN json_extract(payload,'$.kind')='email' AND json_extract(payload,'$.state')='metadata' THEN 2 "
+    "WHEN json_extract(payload,'$.kind')='email' AND json_extract(payload,'$.state')='not_detected' THEN 3 "
+    "WHEN json_extract(payload,'$.kind')='email' THEN 4 "
+    "ELSE 0 END"
+)
 
 
 def create_browse_indexes(db: sqlite3.Connection):
@@ -46,8 +57,10 @@ def evidence_page(db: sqlite3.Connection, run_id: str, offset: int, limit: int,
             predicate += " AND (" + " OR ".join(matches) + ")"
             parameters.extend([needle] * len(fields))
     total = db.execute(f"SELECT count(*) FROM evidence WHERE {predicate}", parameters).fetchone()[0]
-    rows = db.execute(f"SELECT payload FROM evidence WHERE {predicate} ORDER BY {PRIORITY}, rowid LIMIT ? OFFSET ?",
-                      [*parameters, limit, offset])
+    rows = db.execute(
+        f"SELECT payload FROM evidence WHERE {predicate} ORDER BY {PRIORITY}, {STATE_PRIORITY}, rowid LIMIT ? OFFSET ?",
+        [*parameters, limit, offset],
+    )
     items = [Evidence.model_validate_json(row[0]).public_record() for row in rows]
     identifiers = list(dict.fromkeys(key for item in items for key in item["artifact_ids"]))
     artifacts = db.execute(

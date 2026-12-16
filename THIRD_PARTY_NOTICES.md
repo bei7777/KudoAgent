@@ -5,7 +5,7 @@
 | 项目 | 提交 | 选取内容 |
 | --- | --- | --- |
 | Sherlock | `c588d7c8b476df9f9c84912a05d1430fb8cdcdae` | 站点规则、`interpolate_string`、页面存在性判断 |
-| Maigret | `21577cf7730ddaad0f17d7797e6dbf4642411b50` | 站点与引擎合并、URL 模板识别、用户名检查、页面正反证据和错误标记、站点规则 |
+| Maigret | `d75615d72e2d4e10187ff5a93df7dae536132fbb` | 站点与引擎合并、URL 模板识别、用户名检查、页面正反证据和错误标记、站点规则 |
 
 Sherlock 版权所有 © 2019 Sherlock Project。Maigret 版权所有 © 2020–2026 Soxoj。两者采用 MIT，完整声明随安装包保存在 `kudo_agent/upstream/licenses/`。
 

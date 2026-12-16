@@ -40,12 +40,12 @@ def test_default_scope_contains_all_adapted_sites(catalog):
     request = ResearchRequest(goal="核查全部适配规则")
     assert request.budget.max_sites is None
     selected = catalog.select(request.sites, request.budget.max_sites)
-    assert len(selected) == 8303
+    assert len(selected) == 8645
     assert len({site.site_id for site in selected}) == len(selected)
     assert {"Zhihu", "Douban", "Gitee", "CSDN"} <= {site.name for site in selected}
     assert {"cnblogs", "jd", "github", "gitee", "tencent_cloud"} <= set(request.email_sites)
     assert request.email_sites == list(EMAIL_SITES)
-    assert len(request.email_sites) == 100
+    assert len(request.email_sites) == 102
     assert {"huawei_cloud", "jianguoyun", "zoho_cn", "microsoft", "adobe", "twitter",
             "ebay", "soundcloud", "flickr", "plurk", "komoot", "archive"} <= set(request.email_sites)
     assert len(catalog.select([], 50)) == 50
@@ -54,8 +54,8 @@ def test_default_scope_contains_all_adapted_sites(catalog):
 def test_default_scope_queries_domestic_sites_before_other_regions(catalog):
     selected = catalog.select([])
     domestic = [site for site in catalog.sites.values() if site.region == "CN" and site.supported]
-    assert len(selected) == 8303
-    assert len(domestic) == 131
+    assert len(selected) == 8645
+    assert len(domestic) == 137
     assert {site.site_id for site in selected[:len(domestic)]} == {site.site_id for site in domestic}
     assert all(site.region != "CN" for site in selected[len(domestic):])
     assert [site.name for site in selected[:8]] == [

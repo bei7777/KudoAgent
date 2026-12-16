@@ -9,6 +9,7 @@ import uvicorn
 from rich.console import Console
 
 from kudo_agent.application.config import Settings
+from kudo_agent.application.intake import identify_clue
 from kudo_agent.application.service import Application
 from kudo_agent.integrations.web import create_web_app
 from kudo_agent.research_agent.planner import Planner
@@ -32,11 +33,23 @@ def output(value):
     console.print_json(json.dumps(value, ensure_ascii=False))
 
 
+def _parse_phone_option(value: str) -> Identifier:
+    """支持 CLI 直接传入国际号码（+...）或中国大陆 11 位 / 86 手机号。"""
+    text = value.strip()
+    if text.startswith("+"):
+        return Identifier(kind="phone", value=text)
+    identified = identify_clue(text)
+    if identified.kind != "phone":
+        raise ValueError("电话号码无效；中国大陆手机号请填 11 位号码，其他地区请包含 + 和国家代码")
+    return identified
+
+
 @cli.command()
 def research(
     ctx: typer.Context,
     goal: Annotated[str, typer.Argument(help="研究目标与已知标识符")],
     request_file: Annotated[Path | None, typer.Option(help="完整 ResearchRequest JSON 文件")] = None,
+    clue: Annotated[list[str] | None, typer.Option(help="自动识别类型的线索，可重复指定")] = None,
     username: Annotated[list[str] | None, typer.Option()] = None,
     profile: Annotated[list[str] | None, typer.Option()] = None,
     email: Annotated[list[str] | None, typer.Option()] = None,
@@ -46,13 +59,30 @@ def research(
     email_site: Annotated[list[str] | None, typer.Option(help="可选的邮箱范围限制；默认全部站点")] = None,
     category: Annotated[list[str] | None, typer.Option(help="按站点类别筛选，可重复指定")] = None,
     follow_profile_links: Annotated[bool, typer.Option("--follow-profile-links", help="继续核查指定主页中的外链")] = False,
+    browser: Annotated[bool, typer.Option("--browser", help="对动态脚本空壳主页启用 Playwright 浏览器渲染回退")] = False,
+    ocr: Annotated[bool, typer.Option("--ocr", help="在浏览器渲染截图上执行本机 Tesseract 文字识别")] = False,
 ):
+    if browser:
+        ctx.obj = ctx.obj.model_copy(update={"browser_fallback": True})
+    if ocr:
+        ctx.obj = ctx.obj.model_copy(update={"browser_fallback": True, "browser_ocr": True})
     if request_file:
         request = ResearchRequest.model_validate_json(request_file.read_text(encoding="utf-8"))
     else:
-        identifiers = [Identifier(kind=kind, value=value) for kind, values in
-                       (("username", username), ("profile", profile), ("email", email), ("phone", phone), ("ip", ip))
-                       for value in (values or [])]
+        raw_identifiers = [identify_clue(value.strip()) for value in (clue or []) if value.strip()]
+        raw_identifiers += [
+            _parse_phone_option(value) if kind == "phone" else Identifier(kind=kind, value=value)
+            for kind, values in (("username", username), ("profile", profile), ("email", email),
+                                 ("phone", phone), ("ip", ip))
+            for value in (values or [])
+        ]
+        # 合并重复线索并保持传入顺序。
+        identifiers, seen = [], set()
+        for item in raw_identifiers:
+            key = (item.kind, item.value)
+            if key not in seen:
+                seen.add(key)
+                identifiers.append(item)
         request = ResearchRequest(goal=goal, identifiers=identifiers, sites=site or [],
                                   email_sites=email_site or list(EMAIL_SITES), site_categories=category or None,
                                   follow_profile_links=True if follow_profile_links else None)
@@ -151,8 +181,12 @@ def confirm_relation(ctx: typer.Context, run_id: str, source: str, target: str, 
 def doctor(ctx: typer.Context, online: bool = False):
     async def execute():
         async with Application(ctx.obj) as app:
-            result = {"catalog": app.list_capabilities(limit=1), "data_dir": str(app.store.root),
-                      "model_configured": bool(ctx.obj.model and ctx.obj.base_url and ctx.obj.api_key.get_secret_value())}
+            result = {
+                "catalog": app.list_capabilities(limit=1),
+                "data_dir": str(app.store.root),
+                "model_configured": bool(ctx.obj.model and ctx.obj.base_url and ctx.obj.api_key.get_secret_value()),
+                "optional_capabilities": app.optional_capabilities(),
+            }
             if online:
                 planner = Planner(ctx.obj)
                 try:

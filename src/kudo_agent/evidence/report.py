@@ -1,20 +1,72 @@
 import json
+from collections import Counter
 from pathlib import Path
+from typing import Any
 
 from kudo_agent.evidence.store import Store
 from kudo_agent.research_core.models import Claim, Evidence, ReportDraft
 
 
+def _compact_extracted(value: Any) -> dict:
+    """裁剪结构化提取字段，保留高信息量字段供模型规划使用。"""
+    if not isinstance(value, dict):
+        return {}
+    result = {}
+    for key, entry in list(value.items())[:20]:
+        if isinstance(entry, str) and entry.strip():
+            result[key] = entry.strip()[:300]
+        elif isinstance(entry, (int, float, bool)):
+            result[key] = entry
+        elif isinstance(entry, list) and entry:
+            result[key] = [str(elem)[:200] for elem in entry[:10]]
+    return result
+
+
 def evidence_context(items: list[Evidence]) -> list[dict]:
-    return [{
-        "evidence_id": item.evidence_id, "kind": item.kind, "subject": item.subject,
-        "state": item.state, "summary": item.summary, "source_url": item.source_url,
-        "artifact_ids": item.artifact_ids, "detections": [d.model_dump() for d in item.detections],
-        "attributes": {key: value for key, value in item.attributes.items()
-                       if key not in {"text_excerpt", "links", "extracted"}},
-        "excerpt": item.attributes.get("text_excerpt", "")[:1200],
-        "relations": [r.model_dump() for r in item.relations[:30]],
-    } for item in items]
+    records = []
+    for item in items:
+        attrs = {key: value for key, value in item.attributes.items()
+                 if key not in {"text_excerpt", "links", "extracted"}}
+        extracted = _compact_extracted(item.attributes.get("extracted"))
+        if extracted:
+            attrs["extracted"] = extracted
+        links = item.attributes.get("links")
+        if isinstance(links, list) and links:
+            attrs["link_count"] = len(links)
+            attrs["sample_links"] = links[:15]
+        records.append({
+            "evidence_id": item.evidence_id, "kind": item.kind, "subject": item.subject,
+            "state": item.state, "summary": item.summary, "source_url": item.source_url,
+            "artifact_ids": item.artifact_ids, "detections": [d.model_dump() for d in item.detections],
+            "attributes": attrs,
+            "excerpt": item.attributes.get("text_excerpt", "")[:1200],
+            "relations": [r.model_dump() for r in item.relations[:30]],
+        })
+    return records
+
+
+def select_evidence_for_llm(items: list[Evidence], limit: int = 100) -> tuple[list[dict], dict]:
+    """按证据价值优先筛选模型上下文，避免末尾大量未命中记录淹没早期发现。"""
+    counts = Counter(f"{item.kind}:{item.state}" for item in items)
+    summary = {"total": len(items), "by_kind_state": dict(counts)}
+    if len(items) <= limit:
+        return evidence_context(items), summary
+    high, medium, low = [], [], []
+    for index, item in enumerate(items):
+        if (item.kind == "confirmation" or item.state in {"detected", "metadata"}
+                or item.attributes.get("conflict")):
+            high.append((index, item))
+        elif item.kind == "profile" or (item.kind == "email" and item.state != "not_detected"):
+            medium.append((index, item))
+        else:
+            low.append((index, item))
+    chosen = high[:limit]
+    if len(chosen) < limit:
+        chosen.extend(medium[:limit - len(chosen)])
+    if len(chosen) < limit:
+        chosen.extend(low[-(limit - len(chosen)):])
+    chosen.sort(key=lambda pair: pair[0])
+    return evidence_context([item for _, item in chosen]), summary
 
 
 def validate_draft(draft: ReportDraft, items: list[Evidence]):
@@ -26,12 +78,32 @@ def validate_draft(draft: ReportDraft, items: list[Evidence]):
 
 def local_phone_report(items: list[Evidence]) -> ReportDraft:
     claims = []
+    any_search_executed = False
     for item in items:
         if item.kind == "confirmation":
             claims.append(Claim(text=f"用户确认：{item.summary}", evidence_ids=[item.evidence_id]))
             continue
+        if item.kind == "profile":
+            mentions = item.attributes.get("phone_mentions") or []
+            if item.state == "detected" and mentions:
+                raw_sample = mentions[0].get("raw", "")
+                claims.append(Claim(
+                    text=f"公开页面 {item.source_url[:720]} 精确匹配目标号码共 {len(mentions)} 处（例如「{raw_sample}」）。",
+                    evidence_ids=[item.evidence_id],
+                ))
+            elif item.state == "detected":
+                claims.append(Claim(
+                    text=f"已读取公开搜索命中页面 {item.source_url[:720]}，正文中未检出精确号码匹配。",
+                    evidence_ids=[item.evidence_id],
+                ))
+            else:
+                claims.append(Claim(
+                    text=f"公开搜索命中页面 {item.source_url[:720]} 当前未完整读取（状态：{item.state}）。",
+                    evidence_ids=[item.evidence_id],
+                ))
+            continue
         if item.kind != "phone":
-            raise ValueError("本机号码报告只接受号码资料和用户确认")
+            raise ValueError("本机号码报告只接受号码资料、搜索命中页和用户确认")
         data = item.attributes
         fields = [
             ("国家或地区", data.get("country_name") or data.get("region")),
@@ -44,10 +116,27 @@ def local_phone_report(items: list[Evidence]) -> ReportDraft:
             facts.append("符合分配号段规则" if data["valid_range"] else "未通过分配号段校验")
         summary = "，".join(facts) if facts else item.summary
         claims.append(Claim(text=f"号码 {item.subject} 的本机记录显示，{summary}。", evidence_ids=[item.evidence_id]))
+        search_runs = data.get("search_runs") or []
+        search_hits = data.get("search_hits") or []
+        if search_runs:
+            any_search_executed = True
+            claims.append(Claim(
+                text=f"号码 {item.subject} 已执行 {len(search_runs)} 次公开搜索，共返回 {len(search_hits)} 条公开网页索引命中。",
+                evidence_ids=[item.evidence_id],
+            ))
+        for lookup in data.get("external_lookups") or []:
+            if lookup.get("provider") == "numverify" and lookup.get("status") == "completed":
+                ext_parts = [f"{k}={lookup[k]}" for k in ("location", "carrier", "line_type") if lookup.get(k)]
+                ext_text = "、".join(ext_parts) if ext_parts else "已返回校验记录"
+                claims.append(Claim(
+                    text=f"外部服务 Numverify 对号码 {item.subject} 的查询结果：{ext_text}。",
+                    evidence_ids=[item.evidence_id],
+                ))
     phone_ids = [item.evidence_id for item in items if item.kind == "phone"]
     if phone_ids:
+        tail = "公开搜索结果仍需结合来源页上下文判断归属。" if any_search_executed else "搜索建议尚未执行。"
         claims.append(Claim(
-            text="号段资料反映号码分配时的记录。号码当前的运营商、启用状态、持有人和实时位置均未核实。搜索建议尚未执行。",
+            text=f"号段资料反映号码分配时的记录。号码当前的运营商、启用状态、持有人和实时位置均未核实。{tail}",
             evidence_ids=phone_ids,
         ))
     return ReportDraft(claims=claims, next_actions=[], evidence_review_version=1)

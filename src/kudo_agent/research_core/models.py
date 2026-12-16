@@ -39,6 +39,10 @@ class RequestBudgetExceeded(RuntimeError):
     pass
 
 
+class SiteProtocolError(ValueError):
+    """第三方站点响应结构变化或无法按当前协议解析。"""
+
+
 class Identifier(Model):
     kind: Literal["username", "profile", "email", "phone", "ip"]
     value: str = Field(min_length=1, max_length=2048)
@@ -97,8 +101,8 @@ EmailSite = Literal[
     "microsoft", "github", "twitter", "adobe", "spotify", "pinterest", "wordpress", "mozilla",
     "gravatar", "duolingo", "ebay", "soundcloud", "flickr", "replit", "imgur", "lastfm",
     "freelancer", "plurk", "komoot", "archive",
-    "21ic", "52pojie", "a9vg", "elecfans", "enshan", "erji", "hostloc", "kafan",
-    "keylol", "mountblade", "mydigit", "newwise", "rd16", "asus52", "znds", "firebbs",
+    "21ic", "52pojie", "a9vg", "elecfans", "enshan", "erji", "flyert", "hostloc", "kafan",
+    "keylol", "mountblade", "mydigit", "newwise", "pinggu", "rd16", "asus52", "znds", "firebbs",
     "hasscn", "openedv", "tsdm", "eefocus", "biosmods", "blitzortung", "jellyfin", "mybb",
     "ocaml", "nextpvr", "clashfarmer", "thecardboard", "biotech", "appinn", "asktug",
     "oceanbase", "haskell", "trae", "marginnote", "susecn", "nvidiacn", "jittor", "openubmc",

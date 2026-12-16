@@ -116,6 +116,7 @@ async def bootstrap(request):
         "model": settings.model, "base_url": settings.base_url,
         "model_configured": bool(settings.model and settings.base_url and settings.api_key.get_secret_value()),
         "api_key_env": settings.api_key_env, "data_dir": str(settings.data_dir),
+        "optional_capabilities": app.optional_capabilities(),
         "budget": Budget().model_dump(), "capabilities": app.list_capabilities(limit=50),
         "domestic_platforms": DOMESTIC_PLATFORMS,
     })

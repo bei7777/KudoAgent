@@ -27,11 +27,11 @@ from kudo_agent.research_core.models import EMAIL_SITES, ResearchRequest
 
 
 def test_community_catalog_is_complete_and_has_distinct_targets():
-    assert len(EMAIL_SITES) == len(EMAIL_PROVIDERS) == len(email_capabilities()) == 100
+    assert len(EMAIL_SITES) == len(EMAIL_PROVIDERS) == len(email_capabilities()) == 102
     assert set(EMAIL_SITES) == set(EMAIL_PROVIDERS)
-    assert len(COMMUNITIES) == 73
-    assert len({urlsplit(site.url).hostname for site in COMMUNITIES.values()}) == 73
-    assert sum(site.region == "CN" for site in EMAIL_PROVIDERS.values()) == 40
+    assert len(COMMUNITIES) == 75
+    assert len({urlsplit(site.url).hostname for site in COMMUNITIES.values()}) == 75
+    assert sum(site.region == "CN" for site in EMAIL_PROVIDERS.values()) == 42
     for site in COMMUNITIES.values():
         url = urlsplit(site.url)
         assert url.scheme == "https" and url.hostname and site.url.endswith("/")

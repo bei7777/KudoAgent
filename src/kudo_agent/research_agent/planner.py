@@ -1,10 +1,18 @@
 import asyncio
 import json
+import re
 from typing import TypeVar
 from urllib.parse import urlsplit
 
+import phonenumbers
 from langchain_core.utils.json_schema import dereference_refs
-from openai import AsyncOpenAI
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    AsyncOpenAI,
+    InternalServerError,
+    RateLimitError,
+)
 from pydantic import Field
 from pydantic.json_schema import GenerateJsonSchema
 
@@ -15,9 +23,38 @@ from kudo_agent.research_core.models import (
     Identifier,
     Model,
     ResearchDecision,
+    canonical_url,
 )
 
 Result = TypeVar("Result", bound=Model)
+URL_TOKEN = re.compile(r"https?://[^\s<>\"')\]，。；！？、]+", re.IGNORECASE)
+TRANSIENT_ERRORS = (APIConnectionError, APITimeoutError, RateLimitError, InternalServerError)
+
+
+def identifier_in_goal(identifier: Identifier, goal: str) -> bool:
+    """校验提取出的规范化标识符确实来源于用户原文，同时容忍大小写、尾部斜杠和号码分隔符标准化。"""
+    if identifier.value in goal:
+        return True
+    if identifier.kind in {"email", "ip"}:
+        return identifier.value.casefold() in goal.casefold()
+    if identifier.kind == "profile":
+        for match in URL_TOKEN.finditer(goal):
+            token = match.group(0).rstrip(".,;:!?)")
+            try:
+                if canonical_url(token) == identifier.value:
+                    return True
+            except ValueError:
+                continue
+        return False
+    if identifier.kind == "phone":
+        target = phonenumbers.parse(identifier.value, None)
+        regions = (None, "CN") if target.country_code == 86 else (None,)
+        for region in regions:
+            for match in phonenumbers.PhoneNumberMatcher(goal, region):
+                if phonenumbers.is_number_match(target, match.number) == phonenumbers.MatchType.EXACT_MATCH:
+                    return True
+        return False
+    return False
 
 
 class ExtractedInput(Model):
@@ -29,7 +66,7 @@ class HealthResult(Model):
 
 
 class ReportSelection(Model):
-    observation_ids: list[str] = Field(min_length=1, max_length=8)
+    observation_ids: list[str] = Field(min_length=1, max_length=20)
 
 
 class DeepSeekToolSchema(GenerateJsonSchema):
@@ -102,7 +139,15 @@ class Planner:
         call_id = self.store.begin_model_call(self.run_id, purpose, request) if self.store else None
         response_data = None
         try:
-            response = await self.client.chat.completions.create(**request)
+            response = None
+            for attempt in range(3):
+                try:
+                    response = await self.client.chat.completions.create(**request)
+                    break
+                except TRANSIENT_ERRORS:
+                    if attempt == 2:
+                        raise
+                    await asyncio.sleep(1.5 * (attempt + 1))
             response_data = response.model_dump(mode="json")
             if len(response.choices) != 1:
                 raise ValueError("模型返回的候选数量异常")
@@ -132,7 +177,7 @@ class Planner:
             purpose="input",
         )
         for identifier in result.identifiers:
-            if identifier.value not in goal:
+            if not identifier_in_goal(identifier, goal):
                 raise ValueError("自然语言提取结果必须直接出现在原文中；请使用结构化 identifiers")
         return result.identifiers
 
@@ -151,7 +196,7 @@ class Planner:
     async def report(self, context: dict) -> ReportSelection:
         return await self.structured(
             ReportSelection, context,
-            "从 observations 选择与用户问题最相关的一至八项核查结果，按相关性排列。"
+            "从 observations 选择与用户问题最相关的一至二十项核查结果，按相关性排列。"
             "observation_ids 只能使用给出的完整 ID，每个 ID 只能出现一次。",
             purpose="report",
         )

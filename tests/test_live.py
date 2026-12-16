@@ -158,17 +158,17 @@ async def test_full_default_scope_is_persisted(tmp_path):
         try:
             state = {"run_id": run_id, **await workflow.seed({"run_id": run_id})}
             actions = app.store.actions(run_id)
-            assert len(actions) == 16606
-            assert {item["payload"]["value"] for item in actions[:262]} == {"sherlock-project", "oschina"}
-            assert all(app.catalog.sites[item["payload"]["site"]].region == "CN" for item in actions[:262])
-            assert all(app.catalog.sites[item["payload"]["site"]].region != "CN" for item in actions[262:])
+            assert len(actions) == 17290
+            assert {item["payload"]["value"] for item in actions[:274]} == {"sherlock-project", "oschina"}
+            assert all(app.catalog.sites[item["payload"]["site"]].region == "CN" for item in actions[:274])
+            assert all(app.catalog.sites[item["payload"]["site"]].region != "CN" for item in actions[274:])
             assert {item["payload"]["site"] for item in actions} == {
                 site.site_id for site in app.catalog.select([])
             }
             selected = await workflow.plan(state)
             assert len(selected["selected"]) == 50
             assert app.store.decision(run_id, 0)["source"] == "catalog"
-            assert app.get_status(run_id)["coverage"]["remaining"] == 16606
+            assert app.get_status(run_id)["coverage"]["remaining"] == 17290
             assert app.store.model_usage(run_id)["attempts"] == 0
             explicit = request.model_copy(update={"sites": ["GitHub", "Gitee"],
                                                   "identifiers": request.identifiers[:1]})
@@ -181,7 +181,7 @@ async def test_full_default_scope_is_persisted(tmp_path):
             await planner.close()
     reopened = Store(settings.data_dir)
     try:
-        assert len(reopened.actions(run_id)) == 16606
+        assert len(reopened.actions(run_id)) == 17290
         assert reopened.decision(run_id, 0)["actions"][0]["action_id"] == selected["selected"][0]
     finally:
         reopened.close()

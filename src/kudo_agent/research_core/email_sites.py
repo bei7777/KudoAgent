@@ -1,12 +1,22 @@
 import json
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from importlib.resources import files
+from typing import Literal
 
 from pydantic import StrictBool, model_validator
 
 from kudo_agent.research_core.email_communities import COMMUNITIES
 from kudo_agent.research_core.models import EMAIL_SITES, EmailSite, Identifier, Model
 from kudo_agent.research_core.site_categories import SiteCategory
+
+EmailSignalTier = Literal["high", "medium", "low"]
+EMAIL_TIER_LABELS: dict[EmailSignalTier, str] = {
+    "high": "高价值·可判定/含资料",
+    "medium": "常规·受限或待重试",
+    "low": "扩展社区·常隐藏占用",
+}
+EMAIL_SITE_INDEX = {site: index for index, site in enumerate(EMAIL_SITES)}
 
 
 @dataclass(frozen=True)
@@ -77,8 +87,9 @@ EMAIL_PROVIDERS = {
 }
 
 COMMUNITY_TOPICS: dict[SiteCategory, tuple[str, ...]] = {
+    "social": ("flyert",),
     "leisure": ("a9vg", "erji", "keylol", "mountblade", "newwise", "tsdm", "clashfarmer", "thecardboard"),
-    "knowledge": ("biotech", "blitzortung", "d2l", "freecodecamp", "marginnote"),
+    "knowledge": ("biotech", "blitzortung", "d2l", "freecodecamp", "marginnote", "pinggu"),
     "media": ("jellyfin", "nextpvr"),
     "technology": (
         "21ic", "52pojie", "elecfans", "enshan", "hostloc", "kafan", "mydigit", "rd16", "asus52", "znds",
@@ -102,13 +113,70 @@ EMAIL_PROVIDERS.update({
 })
 
 
-def email_capabilities() -> list[dict]:
-    checks = json.loads(files("kudo_agent.research_core").joinpath("data/email-verification.json").read_text(encoding="utf-8"))
+@lru_cache(maxsize=1)
+def _verification_snapshot() -> dict:
+    checks = json.loads(
+        files("kudo_agent.research_core").joinpath("data/email-verification.json").read_text(encoding="utf-8")
+    )
     if checks["providers"].keys() != EMAIL_PROVIDERS.keys():
         raise ValueError("邮箱提供方与验证记录不一致")
-    return [{"site": site, **asdict(EMAIL_PROVIDERS[site]), "last_check": {
-        "checked_on": checks["checked_on"], "accuracy": checks["accuracy"], **checks["providers"][site],
-    }} for site in EMAIL_SITES]
+    return checks
+
+
+def email_signal_tier(site: str) -> EmailSignalTier:
+    """结合交互类型与实测观察将邮箱目标分为高价值、常规和低信号扩展社区三档。"""
+    provider = EMAIL_PROVIDERS[site]
+    check = _verification_snapshot()["providers"][site]
+    community = COMMUNITIES.get(site)
+    if provider.interaction in {"public_avatar", "public_profile"}:
+        return "high"
+    if community is None and check["state"] in {"detected", "not_detected", "mixed"}:
+        return "high"
+    if community is not None and community.engine == "discuz" and check["state"] in {"detected", "not_detected", "mixed"}:
+        return "high"
+    if community is not None and community.engine in {"discourse", "mybb"} and check["state"] == "unknown":
+        return "low"
+    return "medium"
+
+
+def email_priority_key(site: str) -> tuple[int, int]:
+    """默认邮箱查询顺序：高价值国内/国际主站优先，国内大众/社交社区次于主站、先于硬件电子论坛，常隐藏占用的社区殿后。"""
+    provider = EMAIL_PROVIDERS[site]
+    tier = email_signal_tier(site)
+    is_community = site in COMMUNITIES
+    is_cn = provider.region == "CN"
+    is_lifestyle = provider.category in {"social", "leisure", "knowledge", "media"}
+    if tier == "high" and not is_community and is_cn:
+        group = 0
+    elif tier == "high" and not is_community:
+        group = 1
+    elif tier == "high" and is_cn and is_lifestyle:
+        group = 2
+    elif tier == "high":
+        group = 3 if is_cn else 4
+    elif tier == "medium":
+        group = 5 if is_cn else 6
+    else:
+        group = 7 if is_cn else 8
+    return (group, EMAIL_SITE_INDEX[site])
+
+
+def email_capabilities() -> list[dict]:
+    checks = _verification_snapshot()
+    return [
+        {
+            "site": site,
+            **asdict(EMAIL_PROVIDERS[site]),
+            "signal_tier": (tier := email_signal_tier(site)),
+            "tier_label": EMAIL_TIER_LABELS[tier],
+            "last_check": {
+                "checked_on": checks["checked_on"],
+                "accuracy": checks["accuracy"],
+                **checks["providers"][site],
+            },
+        }
+        for site in EMAIL_SITES
+    ]
 
 
 class EmailSample(Model):

@@ -29,8 +29,10 @@ def evaluate(rule_id: str, rule: dict, text: str, status: int) -> Detection:
                 messages = [messages]
             matched = [message for message in messages if message in text]
             signals.extend(matched)
-            if matched:
+            if matched or status in {404, 410}:
                 state = "not_detected"
+            if status in {404, 410}:
+                signals.append(f"HTTP {status}")
         elif method in {"status_code", "response_url"}:
             codes = rule.get("errorCode", [])
             if isinstance(codes, int):

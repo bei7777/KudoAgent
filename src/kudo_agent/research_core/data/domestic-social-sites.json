@@ -1,0 +1,121 @@
+{
+  "Afdian": {
+    "url": "https://afdian.com/a/{username}",
+    "urlProbe": "https://afdian.com/api/user/get-profile-by-slug?url_slug={username}",
+    "checkType": "message",
+    "presenseStrs": ["\"ec\":200"],
+    "absenceStrs": ["\"ec\":400", "用户不存在"],
+    "regexCheck": "^[A-Za-z0-9_-]{2,40}$",
+    "tags": ["cn", "social"],
+    "alexaRank": 12000
+  },
+  "LOFTER": {
+    "url": "https://{username}.lofter.com/",
+    "checkType": "status_code",
+    "absenceStrs": ["404 Not Found"],
+    "regexCheck": "^[A-Za-z0-9][A-Za-z0-9-]{0,31}$",
+    "tags": ["cn", "social"],
+    "alexaRank": 8000
+  },
+  "sspai": {
+    "url": "https://sspai.com/u/{username}/updates",
+    "urlProbe": "https://sspai.com/api/v1/user/slug/info/get?slug={username}",
+    "checkType": "message",
+    "presenseStrs": ["\"error\":0"],
+    "absenceStrs": ["\"error\":2007", "用户数据不存在"],
+    "regexCheck": "^[A-Za-z0-9_-]{2,40}$",
+    "tags": ["cn", "knowledge"],
+    "alexaRank": 15000
+  },
+  "Jianshu": {
+    "url": "https://www.jianshu.com/u/{username}",
+    "checkType": "status_code",
+    "absenceStrs": ["您要找的页面不存在"],
+    "regexCheck": "^[A-Za-z0-9_-]{3,32}$",
+    "tags": ["cn", "media"],
+    "alexaRank": 6000
+  },
+  "Huya": {
+    "url": "https://www.huya.com/{username}",
+    "checkType": "status_code",
+    "regexCheck": "^[A-Za-z0-9_]{2,32}$",
+    "tags": ["cn", "media"],
+    "alexaRank": 7000
+  },
+  "Douyu": {
+    "url": "https://www.douyu.com/{username}",
+    "checkType": "status_code",
+    "absenceStrs": ["提示信息 -斗鱼"],
+    "regexCheck": "^[A-Za-z0-9_]{2,32}$",
+    "tags": ["cn", "media"],
+    "alexaRank": 7500
+  },
+  "Douban Site": {
+    "url": "https://site.douban.com/{username}/",
+    "checkType": "status_code",
+    "absenceStrs": ["小站不存在"],
+    "regexCheck": "^[A-Za-z0-9_.-]{2,32}$",
+    "tags": ["cn", "social"],
+    "alexaRank": 9000
+  },
+  "Coolapk": {
+    "url": "https://www.coolapk.com/u/{username}",
+    "checkType": "status_code",
+    "expectedStatuses": [400],
+    "absenceStrs": ["<title>出错了</title>"],
+    "regexCheck": "^\\d{1,12}$",
+    "tags": ["cn", "social"],
+    "alexaRank": 10000
+  },
+  "AcFun": {
+    "url": "https://www.acfun.cn/u/{username}",
+    "checkType": "status_code",
+    "regexCheck": "^\\d{1,12}$",
+    "tags": ["cn", "media"],
+    "alexaRank": 11000
+  },
+  "Duitang": {
+    "url": "https://www.duitang.com/people/?user_id={username}",
+    "checkType": "message",
+    "presenseStrs": ["的堆糖个人主页"],
+    "absenceStrs": ["堆糖404页面"],
+    "regexCheck": "^\\d{1,12}$",
+    "tags": ["cn", "social"],
+    "alexaRank": 13000
+  },
+  "ZCOOL": {
+    "url": "https://www.zcool.com.cn/u/{username}",
+    "checkType": "message",
+    "presenseStrs": ["创作者主页"],
+    "absenceStrs": ["<title>站酷ZCOOL-设计师互动平台"],
+    "regexCheck": "^\\d{1,12}$",
+    "tags": ["cn", "media"],
+    "alexaRank": 14000
+  },
+  "MissEvan": {
+    "url": "https://www.missevan.com/{username}/",
+    "checkType": "status_code",
+    "absenceStrs": ["404 page not found"],
+    "regexCheck": "^\\d{1,12}$",
+    "tags": ["cn", "media"],
+    "alexaRank": 16000
+  },
+  "Ximalaya": {
+    "url": "https://www.ximalaya.com/zhubo/{username}/",
+    "urlProbe": "https://www.ximalaya.com/revision/user/basic?uid={username}",
+    "checkType": "message",
+    "presenseStrs": ["\"ret\":200"],
+    "absenceStrs": ["\"ret\":400", "该用户不存在"],
+    "regexCheck": "^\\d{1,12}$",
+    "tags": ["cn", "media"],
+    "alexaRank": 8500
+  },
+  "Huxiu": {
+    "url": "https://www.huxiu.com/member/{username}.html",
+    "checkType": "status_code",
+    "absenceStrs": ["<title>匿名的个人中心-虎嗅网</title>"],
+    "regexCheck": "^\\d{1,12}$",
+    "tags": ["cn", "knowledge"],
+    "alexaRank": 17000
+  }
+}

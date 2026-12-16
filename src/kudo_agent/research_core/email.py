@@ -14,8 +14,8 @@ from kudo_agent.research_core.email_domestic import HANDLERS as DOMESTIC_HANDLER
 from kudo_agent.research_core.email_products import HANDLERS as PRODUCT_HANDLERS
 from kudo_agent.research_core.email_sites import EMAIL_PROVIDERS
 from kudo_agent.research_core.email_social import HANDLERS as SOCIAL_HANDLERS
-from kudo_agent.research_core.http import HttpExecutor
-from kudo_agent.research_core.models import Artifact, RequestSpec
+from kudo_agent.research_core.http import HttpExecutor, QueryConnectionError, QueryTargetBlocked
+from kudo_agent.research_core.models import Artifact, RequestSpec, SiteProtocolError, canonical_url
 from kudo_agent.upstream.maigret import detect_error_page
 
 
@@ -48,7 +48,13 @@ class EmailCollector:
         handlers.update({name: partial(community, self) for name in COMMUNITIES})
         if self.site not in handlers:
             raise ValueError(f"未知邮箱提供方：{self.site}")
-        return await handlers[self.site]()
+        try:
+            return await handlers[self.site]()
+        except (SiteProtocolError, QueryConnectionError, QueryTargetBlocked):
+            raise
+        except (ValueError, KeyError, TypeError) as error:
+            # 第三方网站结构变化转为单站协议异常，避免拖垮整批其余站点查询。
+            raise SiteProtocolError(f"{self.site} 响应协议解析失败：{error}") from error
 
     async def fetch(self, url: str, **parameters) -> Artifact:
         artifact = await self.http.fetch(RequestSpec(
@@ -193,7 +199,8 @@ class EmailCollector:
 
     async def mozilla(self):
         response = await self.fetch("https://api.accounts.firefox.com/v1/account/status",
-                                    method="POST", json_body={"email": self.email})
+                                    method="POST", json_body={"email": self.email},
+                                    headers={"Accept": "application/json"})
         if result := self.http_result(response, (400,)):
             return result
         payload = self.json_object(response)
@@ -236,8 +243,40 @@ class EmailCollector:
             return self.result("not_detected", "未发现指定显示等级的公开头像，账户注册状态未知", response,
                                registration_status="unknown", avatar_rating="g")
         if response.status_code == 200 and response.headers.get("content-type", "").startswith("image/"):
-            return self.result("detected", "发现邮箱摘要关联的公开头像", response,
-                               registration_status="unknown", avatar_rating="g")
+            attrs: dict = {"registration_status": "unknown", "avatar_rating": "g", "avatar_url": response.final_url}
+            summary = "发现邮箱摘要关联的公开头像"
+            # 命中公开头像后顺带查询 Gravatar 公开资料 JSON，失败不影响头像结果。
+            try:
+                profile_resp = await self.fetch(f"https://gravatar.com/{key}.json",
+                                                headers={"Accept": "application/json"})
+                if profile_resp.status_code == 200:
+                    entries = json.loads(self.http.text(profile_resp)).get("entry")
+                    if isinstance(entries, list) and entries and isinstance(entries[0], dict):
+                        entry = entries[0]
+                        if isinstance(entry.get("preferredUsername"), str) and entry["preferredUsername"]:
+                            attrs["username"] = entry["preferredUsername"]
+                        if isinstance(entry.get("displayName"), str) and entry["displayName"]:
+                            attrs["display_name"] = entry["displayName"]
+                        if isinstance(entry.get("aboutMe"), str) and entry["aboutMe"]:
+                            attrs["bio"] = entry["aboutMe"][:500]
+                        if isinstance(entry.get("profileUrl"), str) and entry["profileUrl"].startswith(("http://", "https://")):
+                            attrs["profile_url"] = canonical_url(entry["profileUrl"])
+                        accounts = []
+                        for acct in entry.get("accounts") or []:
+                            if isinstance(acct, dict) and isinstance(acct.get("url"), str) and acct["url"].startswith(("http://", "https://")):
+                                accounts.append({
+                                    "shortname": acct.get("shortname", ""),
+                                    "username": acct.get("username", ""),
+                                    "url": canonical_url(acct["url"]),
+                                })
+                        if accounts:
+                            attrs["linked_accounts"] = accounts[:20]
+                        if attrs.get("display_name") or attrs.get("username"):
+                            label = attrs.get("display_name") or attrs.get("username")
+                            summary = f"发现邮箱摘要关联的公开头像与 Gravatar 资料（{label}）"
+            except (QueryConnectionError, QueryTargetBlocked, ValueError, KeyError, TypeError):
+                pass
+            return self.result("detected", summary, response, **attrs)
         raise ValueError("Gravatar 没有返回头像或明确的缺失状态")
 
     async def duolingo(self):
@@ -247,9 +286,37 @@ class EmailCollector:
         users = self.json_object(response)["users"]
         if not isinstance(users, list):
             raise ValueError("Duolingo users 字段必须为列表")
-        return self.result("detected" if users else "not_detected",
-                           "发现可访问的用户记录" if users else "当前查询未返回用户记录", response,
-                           returned_records=len(users), scope="accessible_user_records", registration_status="unknown")
+        profiles = []
+        for record in users[:10]:
+            if not isinstance(record, dict):
+                continue
+            item: dict = {}
+            for src, dst in (("id", "id"), ("username", "username"), ("name", "display_name"),
+                             ("learningLanguage", "learning_language"), ("fromLanguage", "from_language")):
+                val = record.get(src)
+                if val is not None and val != "":
+                    item[dst] = val
+            if isinstance(record.get("picture"), str) and record["picture"]:
+                pic = record["picture"]
+                item["avatar_url"] = ("https:" + pic) if pic.startswith("//") else pic
+            if isinstance(item.get("username"), str) and item["username"]:
+                item["profile_url"] = canonical_url(
+                    f"https://www.duolingo.com/profile/{quote(item['username'], safe='')}"
+                )
+            if item:
+                profiles.append(item)
+        attrs: dict = {"returned_records": len(users), "scope": "accessible_user_records",
+                       "registration_status": "unknown"}
+        if profiles:
+            attrs["profiles"] = profiles
+            primary = profiles[0]
+            for key in ("username", "display_name", "profile_url", "avatar_url"):
+                if key in primary:
+                    attrs[key] = primary[key]
+        if users:
+            name_hint = f"（用户名：{attrs['username']}）" if attrs.get("username") else ""
+            return self.result("detected", f"发现 {len(users)} 条可访问的用户记录{name_hint}", response, **attrs)
+        return self.result("not_detected", "当前查询未返回用户记录", response, **attrs)
 
     async def replit(self):
         response = await self.fetch("https://replit.com/data/user/exists", method="POST", json_body={"email": self.email})

@@ -15,13 +15,17 @@ SITE_CATEGORIES: dict[SiteCategory, str] = {
 
 # 某些国内规则只有地区标签；同一平台的不同主页模板也可能只有一条带有主题标签。
 PLATFORM_DOMAINS: dict[SiteCategory, tuple[str, ...]] = {
-    "social": ("twitter.com", "x.com", "reddit.com", "weibo.com", "gravatar.com", "en.gravatar.com", "plurk.com"),
+    "social": ("twitter.com", "x.com", "reddit.com", "weibo.com", "gravatar.com", "en.gravatar.com", "plurk.com",
+               "afdian.com", "{username}.lofter.com", "site.douban.com", "coolapk.com", "duitang.com",
+               "bbs.nga.cn", "tieba.baidu.com"),
     "technology": ("gitee.com", "github.com", "gitlab.com", "cnblogs.com", "blog.csdn.net", "juejin.cn",
-                   "v2ex.com", "gitcode.com", "sourceforge.net", "replit.com"),
+                   "v2ex.com", "gitcode.com", "sourceforge.net", "replit.com", "yuque.com", "leetcode.cn"),
     "media": ("youtube.com", "flickr.com", "pinterest.com", "soundcloud.com", "open.spotify.com",
-              "space.bilibili.com", "{username}.wordpress.com", "imgur.com"),
-    "leisure": ("douban.com", "twitch.tv", "twitchtracker.com", "steamcommunity.com"),
-    "knowledge": ("zhihu.com", "en.wikipedia.org", "archive.org", "duolingo.com"),
+              "space.bilibili.com", "{username}.wordpress.com", "imgur.com", "jianshu.com",
+              "huya.com", "douyu.com", "acfun.cn", "zcool.com.cn", "missevan.com", "ximalaya.com",
+              "{username}.tuchong.com", "blog.sina.com.cn", "music.163.com"),
+    "leisure": ("douban.com", "twitch.tv", "twitchtracker.com", "steamcommunity.com", "bgm.tv"),
+    "knowledge": ("zhihu.com", "en.wikipedia.org", "archive.org", "duolingo.com", "sspai.com", "huxiu.com"),
     "commerce": ("linkedin.com", "ebay.com", "freelancer.com"),
 }
 DOMAIN_CATEGORY = {domain: category for category, domains in PLATFORM_DOMAINS.items() for domain in domains}
